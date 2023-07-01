@@ -20,7 +20,7 @@ export default {
             return errorResponse(405, `Method Not Allowed`);
         }
         try {
-            return await handleRequest(request);
+            return await handleRequest(request, env);
         } catch (err) {
             console.error(`Error handling ${request.url}:`, err);
             return errorResponse(500, `Internal Server Error: ${err}`);
@@ -37,7 +37,7 @@ function errorResponse(statusCode, message) {
     });
 }
 
-async function handleRequest(request) {
+async function handleRequest(request, env) {
     const url = new URL(request.url);
     const urlPath = url.pathname;
 
@@ -48,6 +48,8 @@ async function handleRequest(request) {
     // - robots.txt - we don't have one, return 404.
     if (urlPath === '/favicon.ico') {
         return fetch('https://www.wireshark.org/favicon.ico', request);
+    } else if (urlPath === '/robots.txt') {
+        return handleRobotsRequest(request, env);
     } else if (urlPath === '/style.css') {
         return new Response(STYLE_CSS, {headers: {'Content-Type': 'text/css'}});
     } else if (urlPath.startsWith('/uploads/')) {
@@ -69,13 +71,23 @@ async function handleRequest(request) {
     // TODO should we redirect .md and drop the .md extension?
     if (['/', '/mpeg_dump.lua'].includes(urlPath) ||
         /^\/[a-z](?:[^.]*|.*\.[0-9][^.]*)$/i.test(urlPath)) {
-        return handleWikiRequest(request);
+        return handleWikiRequest(request, env);
     }
 
     return errorResponse(404, 'Page Not Found');
 }
 
-async function handleWikiRequest(request) {
+// handleRobotsRequest processes requests to robots.txt
+async function handleRobotsRequest(request, env) {
+    // Only allow the production site to be crawled.
+    if (env.ENVIRONMENT === 'production') {
+        return new Response(`User-agent: *\nAllow: /\n`);
+    } else {
+        return new Response(`User-agent: *\nDisallow: /\n`);
+    }
+}
+
+async function handleWikiRequest(request, env) {
     // https://docs.gitlab.com/ee/api/wikis.html#get-a-wiki-page
     const slug = new URL(request.url).pathname.slice(1) || 'home';
     const backendUrl = `https://gitlab.com/api/v4/projects/wireshark%2fwireshark/wikis/${encodeURIComponent(slug)}?render_html=true`;
@@ -108,9 +120,12 @@ async function handleWikiRequest(request) {
             headers[name] = value;
         }
     }
-    let response = new Response(body, {headers});
-    response.headers.set('Content-Type', 'text/html');
-    return response;
+    headers['Content-Type'] = 'text/html';
+    if (env.ENVIRONMENT !== 'production') {
+        // Crawler hint: do not index this page or follow links.
+        headers['X-Robots-Tag'] = 'none';
+    }
+    return new Response(body, {headers});
 }
 
 async function sanitizeWikiHTML(content) {

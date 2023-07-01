@@ -3,12 +3,13 @@
   "version": "0.0.0",
   "devDependencies": {
     "jest": "^29.5.0",
-    "wrangler": "2.20.0"
+    "wrangler": "^3.1.1"
   },
   "private": true,
   "scripts": {
     "start": "wrangler dev",
-    "deploy": "wrangler publish",
+    "deploy:staging": "wrangler deploy --env=staging",
+    "deploy:production": "wrangler deploy --env=production",
     "test": "jest"
   }
 }
