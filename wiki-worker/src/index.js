@@ -11,6 +11,8 @@
 // - handle Protocols/, https://gitlab.com/wireshark/wireshark/-/issues/17999
 // - code block line numbers, https://gitlab.com/wireshark/wireshark/-/issues/17325
 // - Redirect /FrontPage and /home to /?
+//
+// SPDX-License-Identifier: MIT
 
 import STYLE_CSS from "./style.css";
 
