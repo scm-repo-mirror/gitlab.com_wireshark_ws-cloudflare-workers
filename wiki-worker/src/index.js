@@ -20,7 +20,7 @@ export default {
             return errorResponse(405, `Method Not Allowed`);
         }
         try {
-            return await handleRequest(request, env);
+            return await handleRequest(request, env, ctx);
         } catch (err) {
             console.error(`Error handling ${request.url}:`, err);
             return errorResponse(500, `Internal Server Error: ${err}`);
@@ -37,7 +37,7 @@ function errorResponse(statusCode, message) {
     });
 }
 
-async function handleRequest(request, env) {
+async function handleRequest(request, env, ctx) {
     const url = new URL(request.url);
     const urlPath = url.pathname;
 
@@ -51,7 +51,12 @@ async function handleRequest(request, env) {
     } else if (urlPath === '/robots.txt') {
         return handleRobotsRequest(request, env);
     } else if (urlPath === '/style.css') {
-        return new Response(STYLE_CSS, {headers: {'Content-Type': 'text/css'}});
+        return new Response(STYLE_CSS, {
+            headers: {
+                'Content-Type': 'text/css',
+                'Cache-Control': 'max-age=86400',   // 1 day
+            },
+        });
     } else if (urlPath.startsWith('/uploads/')) {
         // Temporary redirect large attachments instead of proxying it.
         return Response.redirect(`https://gitlab.com/wireshark/wireshark/-/wikis${urlPath}`);
@@ -71,7 +76,7 @@ async function handleRequest(request, env) {
     // TODO should we redirect .md and drop the .md extension?
     if (['/', '/mpeg_dump.lua'].includes(urlPath) ||
         /^\/[a-z](?:[^.]*|.*\.[0-9][^.]*)$/i.test(urlPath)) {
-        return handleWikiRequest(request, env);
+        return handleWikiRequest(request, env, ctx);
     }
 
     return errorResponse(404, 'Page Not Found');
@@ -87,45 +92,80 @@ async function handleRobotsRequest(request, env) {
     }
 }
 
-async function handleWikiRequest(request, env) {
+async function fetchWikiCache(request, ctx) {
     // https://docs.gitlab.com/ee/api/wikis.html#get-a-wiki-page
     const slug = new URL(request.url).pathname.slice(1) || 'home';
     const backendUrl = `https://gitlab.com/api/v4/projects/wireshark%2fwireshark/wikis/${encodeURIComponent(slug)}?render_html=true`;
-    const upstreamResponse = await fetch(backendUrl, {
-        cf: {
-            // Ensure the response is cached since the origin sends
-            // "Cache-Control: max-age=0, private, must-revalidate"
-            // We revalidate after the following number of seconds. See
-            // https://developers.cloudflare.com/cache/concepts/cache-control/
-            cacheTtl: 10,
-        },
-    });
+    // Rewrite the cache key hostname to allow modification of caching options
+    // for domains that are not ours. We use a separate cache namespace to avoid
+    // any potential conflicts with fetch (cache.default).
+    const cache = await caches.open('gitlab-wikis');
+    const cacheUrl = new URL(backendUrl);
+    cacheUrl.hostname = new URL(request.url).hostname;
+    const cacheKey = new Request(cacheUrl.toString());
+
+    let response = await cache.match(cacheKey);
+    if (!response) {
+        response = await fetch(backendUrl);
+        response = new Response(response.body, response);
+        // The GitLab API prevents caching by default, override this.
+        // Make sure that Set-Cookie: _cfuvid (for Rate Limiting) is dropped,
+        // otherwise the resource won't be cached.
+        response.headers.set('cache-control', 's-maxage=600, private=Set-Cookie');
+        console.log(`Upstream response: ${response.status}`, JSON.stringify([...response.headers]));
+        ctx.waitUntil(cache.put(cacheKey, response.clone()));
+    }
+    return response;
+}
+
+async function handleWikiRequest(request, env, ctx) {
+    const upstreamResponse = await fetchWikiCache(request, ctx);
     if (!upstreamResponse.ok) {
         console.log(`Upstream error: ${upstreamResponse.status}`, new Map(upstreamResponse.headers));
         if (upstreamResponse.status === 404) {
+            // TODO nicer error page for wiki pages that are not found.
             return errorResponse(404, 'Not Found');
         } else {
             return errorResponse(500, `bad upstream: ${upstreamResponse.status}`);
         }
+    }
+    let headers = {};
+    for (const [name, value] of upstreamResponse.headers) {
+        // Note: for some reason, while ratelimit headers are present for
+        // external requests, they do not appear for requests from Workers.
+        if (/^(?:(?:x-)?gitlab-|ratelimit-|x-runtime|x-request|etag)/i.test(name)) {
+            headers[name] = value;
+        }
+    }
+    // TODO should we set Cache-Control on the response to avoid requests at all?
+    headers['Content-Type'] = 'text/html';
+    if (env.ENVIRONMENT !== 'production') {
+        // Crawler hint: do not index this page or follow links.
+        headers['X-Robots-Tag'] = 'none';
+    }
+    if (isNotModified(request, upstreamResponse.headers)) {
+        return new Response(null, {status: 304, headers});
     }
     let info = await upstreamResponse.json();
     let content = info.content;
     content = await sanitizeWikiHTML(content);
     // Examples: title = "Trunk 1.0", slug = "Development/Trunk-1.0"
     let body = format_html_page(info.title, info.slug, content);
-    // TODO Cache-Control and Etag
-    let headers = {};
-    for (const [name, value] of upstreamResponse.headers) {
-        if (/^(?:(?:x-)?gitlab-|ratelimit-|x-runtime|x-request|etag)/i.test(name)) {
-            headers[name] = value;
-        }
-    }
-    headers['Content-Type'] = 'text/html';
-    if (env.ENVIRONMENT !== 'production') {
-        // Crawler hint: do not index this page or follow links.
-        headers['X-Robots-Tag'] = 'none';
-    }
     return new Response(body, {headers});
+}
+
+// isNotModified returns true if the request was conditional, and the response
+// indicates that the resource has not been changed.
+function isNotModified(request, responseHeaders) {
+    // Is this a "safe" method?
+    if (!['GET', 'HEAD'].includes(request.method)) {
+        return false;
+    }
+    // Ideally we have a Last-Modified response header for comparing against the
+    // If-Modified-Since header. Since we lack one, we do not check it.
+    let ifNoneMatch = request.headers.get('if-none-match');
+    let etag = responseHeaders.get('Etag');
+    return etag && etag === ifNoneMatch;
 }
 
 async function sanitizeWikiHTML(content) {
@@ -133,7 +173,11 @@ async function sanitizeWikiHTML(content) {
         element(element) {
             let href = element.getAttribute('href');
             if (href) {
-                href = href.replace(/^\/wireshark\/wireshark\/-\/wikis\//, '/');
+                // Normally GitLab generates relative URLs with
+                // /wireshark/wireshark/-/wikis/, but some people copy and
+                // create absolute URLs. These should be fixed in the wiki
+                // source, but we can quickly patch them up here as well.
+                href = href.replace(/^(https:\/\/gitlab\.com)?\/wireshark\/wireshark\/(-\/)?wikis\//, '/');
                 element.setAttribute('href', href);
             }
             let id = element.getAttribute('id');

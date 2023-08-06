@@ -8,7 +8,7 @@ Subdirectories:
  * `wiki-worker` - Wireshark wiki proxying to GitLab.
 
    * Production: <https://wiki.wireshark.org/>
-   * Staging: <https://wiki-staging.wireshark-foundation.workers.dev/>
+   * Staging: <https://wiki-staging.wireshark.org/>
 
 ## Pre-requisites:
 
