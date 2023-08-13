@@ -135,7 +135,7 @@ async function handleWikiRequest(request, env, ctx) {
     for (const [name, value] of upstreamResponse.headers) {
         // Note: for some reason, while ratelimit headers are present for
         // external requests, they do not appear for requests from Workers.
-        if (/^(?:(?:x-)?gitlab-|ratelimit-|x-runtime|x-request|etag)/i.test(name)) {
+        if (/^(?:(?:x-)?gitlab-|ratelimit-|x-runtime|x-request|(etag|cf-cache-status|age)$)/i.test(name)) {
             headers[name] = value;
         }
     }
