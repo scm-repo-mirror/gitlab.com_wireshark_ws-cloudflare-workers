@@ -40,6 +40,18 @@ function errorResponse(statusCode, message) {
     });
 }
 
+function pageNotFoundResponse() {
+    let title = 'Wireshark Wiki';
+    let content = 'The requested page does not exist. Go to the <a href="/">Main page</a>.';
+    let body = format_html_page(title, undefined, content);
+    return new Response(body, {
+        status: 404,
+        headers: {
+            'Content-Type': 'text/html',
+        },
+    });
+}
+
 async function handleRequest(request, env, ctx) {
     const url = new URL(request.url);
     const urlPath = url.pathname;
@@ -82,7 +94,7 @@ async function handleRequest(request, env, ctx) {
         return handleWikiRequest(request, env, ctx);
     }
 
-    return errorResponse(404, 'Page Not Found');
+    return pageNotFoundResponse();
 }
 
 // handleRobotsRequest processes requests to robots.txt
@@ -126,8 +138,7 @@ async function handleWikiRequest(request, env, ctx) {
     if (!upstreamResponse.ok) {
         console.log(`Upstream error: ${upstreamResponse.status}`, new Map(upstreamResponse.headers));
         if (upstreamResponse.status === 404) {
-            // TODO nicer error page for wiki pages that are not found.
-            return errorResponse(404, 'Not Found');
+            return pageNotFoundResponse();
         } else {
             return errorResponse(500, `bad upstream: ${upstreamResponse.status}`);
         }
@@ -140,7 +151,6 @@ async function handleWikiRequest(request, env, ctx) {
             headers[name] = value;
         }
     }
-    // TODO should we set Cache-Control on the response to avoid requests at all?
     headers['Content-Type'] = 'text/html';
     if (env.ENVIRONMENT !== 'production') {
         // Crawler hint: do not index this page or follow links.
@@ -230,9 +240,9 @@ const format_html_page = (title, slug, body) => `<!doctype html>
 ${body}
 </main>
 <footer>
-<a href="https://wiki.wireshark.org/">Wireshark Wiki</a>
+<a href="https://wiki.wireshark.org/">Wireshark Wiki</a>${!slug?'':`
 &bull;
-<a href="https://gitlab.com/wireshark/wireshark/-/wikis/${encodeURIComponent(slug)}/history">Page history</a>
+<a href="https://gitlab.com/wireshark/wireshark/-/wikis/${encodeURIComponent(slug)}/history">Page history</a>`}
 </footer>
 </body>
 </html>
