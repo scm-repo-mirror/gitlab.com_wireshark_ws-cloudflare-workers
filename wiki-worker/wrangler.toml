@@ -2,6 +2,9 @@ main = "src/index.js"
 compatibility_date = "2023-05-18"
 account_id = "582f7d08fbf34d1d56199444572be682"
 workers_dev = false
+rules = [
+  { type = "Text", globs = ["**/*.css"], fallthrough = true },
+]
 
 [env.staging]
 name = "wiki-staging"

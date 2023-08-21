@@ -14,6 +14,7 @@
 //
 // SPDX-License-Identifier: MIT
 
+// Note: this depends on a rule in wrangler.toml to mark it as text.
 import STYLE_CSS from "./style.css";
 
 export default {
@@ -55,7 +56,7 @@ async function handleRequest(request, env, ctx) {
     } else if (urlPath === '/style.css') {
         return new Response(STYLE_CSS, {
             headers: {
-                'Content-Type': 'text/css',
+                'Content-Type': 'text/css; charset=utf-8',
                 'Cache-Control': 'max-age=86400',   // 1 day
             },
         });
@@ -220,7 +221,10 @@ const format_html_page = (title, slug, body) => `<!doctype html>
 </head>
 <body>
 <header>
-<h2>${escapeHTML(title)}</h2>
+<div class="logo">
+<a href="/"><img alt="Wireshark logo" src="https://www.wireshark.org/assets/img/wireshark-logo.png"></a>
+</div>
+<h1>${escapeHTML(title)}</h1>
 </header>
 <main>
 ${body}
