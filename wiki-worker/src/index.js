@@ -10,7 +10,7 @@
 // - various enhancements, https://gitlab.com/wireshark/wireshark/-/issues/17820
 // - handle Protocols/, https://gitlab.com/wireshark/wireshark/-/issues/17999
 // - code block line numbers, https://gitlab.com/wireshark/wireshark/-/issues/17325
-// - Redirect /FrontPage and /home to /?
+// - Add last updated, https://gitlab.com/gitlab-org/gitlab/-/issues/24282
 //
 // SPDX-License-Identifier: MIT
 
@@ -40,9 +40,10 @@ function errorResponse(statusCode, message) {
     });
 }
 
-function pageNotFoundResponse() {
+function pageNotFoundResponse(request) {
     let title = 'Wireshark Wiki';
     let content = 'The requested page does not exist. Go to the <a href="/">Main page</a>.';
+    // TODO on the 404 page, suggest similarly looking pages
     let body = format_html_page(title, undefined, content);
     return new Response(body, {
         status: 404,
@@ -51,6 +52,11 @@ function pageNotFoundResponse() {
         },
     });
 }
+
+const REDIRECTIONS = {
+    '/FrontPage': '/',
+    '/home': '/',
+};
 
 async function handleRequest(request, env, ctx) {
     const url = new URL(request.url);
@@ -72,9 +78,16 @@ async function handleRequest(request, env, ctx) {
                 'Cache-Control': 'max-age=86400',   // 1 day
             },
         });
+    } else if (urlPath === '/TitleIndex') {
+        return handleTitleIndexRequest(request, env, ctx);
+    } else if (urlPath in REDIRECTIONS) {
+        return Response.redirect(`${url.origin}${REDIRECTIONS[urlPath]}`);
     } else if (urlPath.startsWith('/uploads/')) {
         // Temporary redirect large attachments instead of proxying it.
         return Response.redirect(`https://gitlab.com/wireshark/wireshark/-/wikis${urlPath}`);
+    } else if (urlPath.startsWith('/gollum/')) {
+        // Legacy wiki, do not bother.
+        return pageNotFoundResponse();
     }
 
     // Assume wiki names have no period in them (e.g. "SampleCaptures"), and if
@@ -94,7 +107,7 @@ async function handleRequest(request, env, ctx) {
         return handleWikiRequest(request, env, ctx);
     }
 
-    return pageNotFoundResponse();
+    return pageNotFoundResponse(request);
 }
 
 // handleRobotsRequest processes requests to robots.txt
@@ -107,17 +120,19 @@ async function handleRobotsRequest(request, env) {
     }
 }
 
-async function fetchWikiCache(request, ctx) {
-    // https://docs.gitlab.com/ee/api/wikis.html#get-a-wiki-page
-    const slug = new URL(request.url).pathname.slice(1) || 'home';
-    const backendUrl = `https://gitlab.com/api/v4/projects/wireshark%2fwireshark/wikis/${encodeURIComponent(slug)}?render_html=true`;
+function convertToCacheKey(url, request) {
+    const cacheUrl = new URL(url);
     // Rewrite the cache key hostname to allow modification of caching options
-    // for domains that are not ours. We use a separate cache namespace to avoid
-    // any potential conflicts with fetch (cache.default).
-    const cache = await caches.open('gitlab-wikis');
-    const cacheUrl = new URL(backendUrl);
+    // for domains that are not ours.
+    // TODO investigate if we can use other dummy hostnames.
     cacheUrl.hostname = new URL(request.url).hostname;
-    const cacheKey = new Request(cacheUrl.toString());
+    return new Request(cacheUrl.toString());
+}
+
+async function fetchWikiCache(backendUrl, request, env, ctx) {
+    // Use separate cache namespace to avoid conflicts with fetch (cache.default).
+    const cache = await caches.open('gitlab-wikis');
+    const cacheKey = convertToCacheKey(backendUrl, request);
 
     let response = await cache.match(cacheKey);
     if (!response) {
@@ -130,21 +145,8 @@ async function fetchWikiCache(request, ctx) {
         console.log(`Upstream response: ${response.status}`, JSON.stringify([...response.headers]));
         ctx.waitUntil(cache.put(cacheKey, response.clone()));
     }
-    return response;
-}
-
-async function handleWikiRequest(request, env, ctx) {
-    const upstreamResponse = await fetchWikiCache(request, ctx);
-    if (!upstreamResponse.ok) {
-        console.log(`Upstream error: ${upstreamResponse.status}`, new Map(upstreamResponse.headers));
-        if (upstreamResponse.status === 404) {
-            return pageNotFoundResponse();
-        } else {
-            return errorResponse(500, `bad upstream: ${upstreamResponse.status}`);
-        }
-    }
     let headers = {};
-    for (const [name, value] of upstreamResponse.headers) {
+    for (const [name, value] of response.headers) {
         // Note: for some reason, while ratelimit headers are present for
         // external requests, they do not appear for requests from Workers.
         if (/^(?:(?:x-)?gitlab-|ratelimit-|x-runtime|x-request|(etag|cf-cache-status|age)$)/i.test(name)) {
@@ -156,15 +158,69 @@ async function handleWikiRequest(request, env, ctx) {
         // Crawler hint: do not index this page or follow links.
         headers['X-Robots-Tag'] = 'none';
     }
+    return [response, headers];
+}
+
+function formatPageTitle(pageInfo) {
+    // Examples:
+    // - title "Trunk 1.0", slug "Development/Trunk-1.0",
+    //   change to "Development/Trunk 1.0"
+    // - title "Support_library_version_tracking",
+    //   slug "Development/Support_library_version_tracking", unchanged.
+    // - title "String handling in dissectors",
+    //   slug "Development/String-handling-in-dissectors",
+    //   change to "Development/String handling in dissectors".
+    let prefix = pageInfo.slug.match(/^.+\//) || '';
+    return prefix + pageInfo.title;
+}
+
+async function handleTitleIndexRequest(request, env, ctx) {
+    const backendUrl = 'https://gitlab.com/api/v4/projects/wireshark%2fwireshark/wikis';
+    const [upstreamResponse, responseHeaders] = await fetchWikiCache(backendUrl, request, env, ctx);
+    if (!upstreamResponse.ok) {
+        console.log(`Upstream error: ${upstreamResponse.status}`, new Map(upstreamResponse.headers));
+        return errorResponse(500, `bad upstream: ${upstreamResponse.status}`);
+    }
     if (isNotModified(request, upstreamResponse.headers)) {
-        return new Response(null, {status: 304, headers});
+        return new Response(null, {status: 304, headers: responseHeaders});
+    }
+    let info = await upstreamResponse.json();
+    let pages = info.filter((page) => !page.slug.startsWith('uploads/'));
+    let content = 'This is an index of all pages in this Wiki.\n<ul>\n';
+    pages.forEach((page) => {
+        content += `<li><a href="/${escapeHTML(page.slug)}">${escapeHTML(formatPageTitle(page))}</a>\n`;
+    });
+    content += '</ul>\n';
+    let body = format_html_page('Title Index', undefined, content);
+    return new Response(body, {
+        headers: {
+            ...responseHeaders,
+            'Content-Type': 'text/html',
+        },
+    });
+}
+
+async function handleWikiRequest(request, env, ctx) {
+    // https://docs.gitlab.com/ee/api/wikis.html#get-a-wiki-page
+    const slug = new URL(request.url).pathname.slice(1) || 'home';
+    const backendUrl = `https://gitlab.com/api/v4/projects/wireshark%2fwireshark/wikis/${encodeURIComponent(slug)}?render_html=true`;
+    const [upstreamResponse, responseHeaders] = await fetchWikiCache(backendUrl, request, env, ctx);
+    if (!upstreamResponse.ok) {
+        console.log(`Upstream error: ${upstreamResponse.status}`, new Map(upstreamResponse.headers));
+        if (upstreamResponse.status === 404) {
+            return pageNotFoundResponse(request);
+        } else {
+            return errorResponse(500, `bad upstream: ${upstreamResponse.status}`);
+        }
+    }
+    if (isNotModified(request, upstreamResponse.headers)) {
+        return new Response(null, {status: 304, headers: responseHeaders});
     }
     let info = await upstreamResponse.json();
     let content = info.content;
     content = await sanitizeWikiHTML(content);
-    // Examples: title = "Trunk 1.0", slug = "Development/Trunk-1.0"
-    let body = format_html_page(info.title, info.slug, content);
-    return new Response(body, {headers});
+    let body = format_html_page(formatPageTitle(info), info.slug, content);
+    return new Response(body, {headers: responseHeaders});
 }
 
 // isNotModified returns true if the request was conditional, and the response
