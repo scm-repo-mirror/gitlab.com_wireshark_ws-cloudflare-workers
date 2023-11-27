@@ -2,14 +2,12 @@
   "name": "wiki-worker",
   "version": "0.0.0",
   "devDependencies": {
-    "jest": "^29.5.0",
-    "wrangler": "^3.1.1"
+    "wrangler": "^3.17.1"
   },
   "private": true,
   "scripts": {
-    "start": "wrangler dev",
+    "start": "wrangler dev --ip localhost",
     "deploy:staging": "wrangler deploy --env=staging",
-    "deploy:production": "wrangler deploy --env=production",
-    "test": "jest"
+    "deploy:production": "wrangler deploy --env=production"
   }
 }

@@ -21,12 +21,11 @@ Local deployment, or deployment requires the following software:
 
 ## Development
 
-To start a local development server, enter a subdirectory and run
-`npm run start` or simply:
+To start a local development server, enter a subdirectory and run:
 
-    wrangler dev
+    npm run start
 
-then go to http://localhost:8787/
+then go to <http://localhost:8787/>
 
 ## Deployment
 
