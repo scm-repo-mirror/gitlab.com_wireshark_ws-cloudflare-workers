@@ -258,6 +258,18 @@ async function sanitizeWikiHTML(content) {
             element.removeAttribute('data-canonical-src');
         }
     }
+    class ImgRewriter {
+        element(element) {
+            let src = element.getAttribute('data-src');
+            if (src) {
+                src = src.replace(/^\/wireshark\/wireshark\/-\/wikis\//, '/');
+                element.setAttribute('src', src);
+                element.removeAttribute('data-src');
+            }
+            // unused, remove waste.
+            element.removeAttribute('data-canonical-src');
+        }
+    }
     class AttrRemover {
         element(element) {
             element.removeAttribute('data-sourcepos');
@@ -269,7 +281,8 @@ async function sanitizeWikiHTML(content) {
     // We already have the full response text in memory, so we wrap it in a
     // Response. Alternatively, we can use on('body a') or similar.
     return new HTMLRewriter()
-        .on('a', new LinkRewriter('href'))
+        .on('a', new LinkRewriter())
+        .on('img', new ImgRewriter())
         .on('*', new AttrRemover())
         .transform(new Response(content)).text();
 }
@@ -296,7 +309,7 @@ const format_html_page = (title, slug, body) => `<!doctype html>
 ${body}
 </main>
 <footer>
-<a href="https://wiki.wireshark.org/">Wireshark Wiki</a>${!slug?'':`
+<a href="/">Wireshark Wiki</a>${!slug?'':`
 &bull;
 <a href="https://gitlab.com/wireshark/wireshark/-/wikis/${encodeURIComponent(slug)}/history">Page history</a>`}
 </footer>
